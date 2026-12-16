@@ -1,35 +1,40 @@
-// BLINK entry point. The game itself is static files under game/;
-// this program verifies the deliverable layout and prints how to play.
-import { existsSync, readFileSync } from "node:fs";
+// BLINK hand-in program (Node 22, standard library only). It copies game/
+// and screenshots/ from beside this file to /output and writes the dossier
+// the judge reads with the vendored make.fun library. Outside the grader,
+// MAKEFUN_OUTPUT_DIR stands in for /output:
+//   mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
+import { cpSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { buildDossier } from './vendor/makefun-game.ts';
 
-const required = [
-  "game/index.html",
-  "game/src/core.js",
-  "screenshots/1-cover.jpg",
-  "screenshots/2-market.jpg",
-  "screenshots/3-mirror.jpg",
-  "screenshots/4-oasis-win.jpg",
-  "README.md",
-  "LICENSE",
-];
+const here = fileURLToPath(new URL('.', import.meta.url));
+const out = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
 
-let missing = 0;
-for (const path of required) {
-  if (!existsSync(path)) {
-    console.error("missing", path);
-    missing += 1;
-  }
-}
-if (missing > 0) process.exit(1);
-
-const core = readFileSync("game/src/core.js", "utf8");
-for (const world of ["harbor", "market", "cabin", "oasis"]) {
-  if (!core.includes(world)) {
-    console.error("world missing from core", world);
-    process.exit(1);
-  }
+mkdirSync(out, { recursive: true });
+cpSync(join(here, 'game'), join(out, 'game'), { recursive: true });
+mkdirSync(join(out, 'screenshots'), { recursive: true });
+if (existsSync(join(here, 'screenshots'))) {
+  cpSync(join(here, 'screenshots'), join(out, 'screenshots'), { recursive: true });
 }
 
-console.log("BLINK: 12 levels, 4 worlds, 90 differences, mirror finale.");
-console.log("Play: node serve.ts, then open http://localhost:8080");
-console.log("Test: node playtest.js");
+const caps = {
+  text_max_bytes: 163840,
+  screenshots: { max: 4, max_bytes: 262144 },
+  game_max_files: 993,
+  game_max_bytes: 50331648,
+  game_path_max_bytes: 1000,
+};
+try {
+  const dossier = buildDossier(out, caps);
+  if (Buffer.byteLength(dossier) > 1572864) {
+    console.error(`dossier is ${Buffer.byteLength(dossier)} bytes, over the 1572864 cap`);
+    process.exitCode = 1;
+  } else {
+    writeFileSync(join(out, 'dossier.json'), dossier);
+    console.log(`BLINK dossier written: ${Buffer.byteLength(dossier)} bytes`);
+  }
+} catch (err) {
+  console.error(err instanceof Error ? err.message : String(err));
+  process.exitCode = 1;
+}
