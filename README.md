@@ -1,4 +1,4 @@
-# BLINK
+# BLINK: 90 differences, one lens that catches every lie
 
 Two pictures, one is lying. The pair fills the frame: thick lime rings mark
 every difference already found, several still hide in plain sight, and one
