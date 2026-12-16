@@ -1,7 +1,8 @@
-// BLINK hand-in program (Node 22, standard library only). It copies game/
-// and screenshots/ from beside this file to /output and writes the dossier
-// the judge reads with the vendored make.fun library. Outside the grader,
-// MAKEFUN_OUTPUT_DIR stands in for /output:
+// BLINK hand-in program (Node 22, standard library only).
+// Copies game/ and screenshots/ from beside this file into the output
+// directory and writes the dossier the judge reads, using the vendored
+// make.fun game library. Outside the grader, MAKEFUN_OUTPUT_DIR stands
+// in for /output:
 //   mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
 import { cpSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -9,13 +10,15 @@ import { fileURLToPath } from 'node:url';
 import { buildDossier } from './vendor/makefun-game.ts';
 
 const here = fileURLToPath(new URL('.', import.meta.url));
-const out = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
+const outDir = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
 
-mkdirSync(out, { recursive: true });
-cpSync(join(here, 'game'), join(out, 'game'), { recursive: true });
-mkdirSync(join(out, 'screenshots'), { recursive: true });
+mkdirSync(outDir, { recursive: true });
+cpSync(join(here, 'game'), join(outDir, 'game'), { recursive: true });
+mkdirSync(join(outDir, 'screenshots'), { recursive: true });
 if (existsSync(join(here, 'screenshots'))) {
-  cpSync(join(here, 'screenshots'), join(out, 'screenshots'), { recursive: true });
+  cpSync(join(here, 'screenshots'), join(outDir, 'screenshots'), {
+    recursive: true,
+  });
 }
 
 const caps = {
@@ -25,14 +28,16 @@ const caps = {
   game_max_bytes: 50331648,
   game_path_max_bytes: 1000,
 };
+
 try {
-  const dossier = buildDossier(out, caps);
-  if (Buffer.byteLength(dossier) > 1572864) {
-    console.error(`dossier is ${Buffer.byteLength(dossier)} bytes, over the 1572864 cap`);
+  const dossier = buildDossier(outDir, caps);
+  const bytes = Buffer.byteLength(dossier);
+  if (bytes > 1572864) {
+    console.error(`dossier is ${bytes} bytes, over the 1572864 cap`);
     process.exitCode = 1;
   } else {
-    writeFileSync(join(out, 'dossier.json'), dossier);
-    console.log(`BLINK dossier written: ${Buffer.byteLength(dossier)} bytes`);
+    writeFileSync(join(outDir, 'dossier.json'), dossier);
+    console.log(`BLINK dossier written: ${bytes} bytes`);
   }
 } catch (err) {
   console.error(err instanceof Error ? err.message : String(err));
