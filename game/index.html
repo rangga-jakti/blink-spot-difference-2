@@ -1,0 +1,525 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>BLINK</title>
+<style>
+  html, body { margin: 0; padding: 0; background: #10131f; height: 100%; }
+  body { display: flex; align-items: center; justify-content: center; }
+  canvas { display: block; box-shadow: 0 18px 60px rgba(0,0,0,.55); }
+</style>
+</head>
+<body>
+<canvas id="game" width="1280" height="720"></canvas>
+<script src="src/core.js"></script>
+<script>
+"use strict";
+var cv = document.getElementById("game");
+var ctx = cv.getContext("2d");
+var PANEL_W = 608, PANEL_H = 500, PANEL_Y = 92, LEFT_X = 24, RIGHT_X = 648;
+var SX = PANEL_W / 560, SY = PANEL_H / 460;
+
+var PALETTES = {
+  harbor: { sky1: "#2b4a7a", sky2: "#f2a65a", far: "#3d5a80", ground: "#274156",
+            water: "#1d6f8e", accent: "#ffd166", accent2: "#ef476f", ink: "#12212e" },
+  market: { sky1: "#241b4d", sky2: "#7b2d8b", far: "#3a2a6b", ground: "#4a2c4f",
+            water: "#5b3a8e", accent: "#ffd166", accent2: "#06d6a0", ink: "#1c1233" },
+  cabin:  { sky1: "#274b73", sky2: "#b8d8ea", far: "#3f6d8e", ground: "#eef6fb",
+            water: "#cfe6f2", accent: "#e4572e", accent2: "#2a9d8f", ink: "#173042" },
+  oasis:  { sky1: "#f7b267", sky2: "#f4845f", far: "#c96f4a", ground: "#f2cc8f",
+            water: "#2a9d8f", accent: "#264653", accent2: "#e76f51", ink: "#3d2b1f" }
+};
+
+var level = 1, game = null, leftCanvas = null, rightCanvas = null;
+var mouse = { x: -999, y: -999 }, reticle = { x: 280, y: 230, side: "left" };
+var flash = null, audioCtx = null, lastTs = 0, campaignStars = 0;
+
+function beep(freq, dur, type) {
+  try {
+    if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    var o = audioCtx.createOscillator(), g = audioCtx.createGain();
+    o.type = type || "sine"; o.frequency.value = freq;
+    g.gain.setValueAtTime(0.12, audioCtx.currentTime);
+    g.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + dur);
+    o.connect(g); g.connect(audioCtx.destination);
+    o.start(); o.stop(audioCtx.currentTime + dur);
+  } catch (e) { /* sound is optional */ }
+}
+
+function rr(c, x, y, w, h, r) {
+  c.beginPath();
+  c.moveTo(x + r, y); c.arcTo(x + w, y, x + w, y + h, r);
+  c.arcTo(x + w, y + h, x, y + h, r); c.arcTo(x, y + h, x, y, r);
+  c.arcTo(x, y, x + w, y, r); c.closePath();
+}
+function circle(c, x, y, r, fill) {
+  c.beginPath(); c.arc(x, y, r, 0, Math.PI * 2);
+  if (fill) { c.fillStyle = fill; c.fill(); }
+}
+function tri(c, x1, y1, x2, y2, x3, y3, fill) {
+  c.beginPath(); c.moveTo(x1, y1); c.lineTo(x2, y2); c.lineTo(x3, y3);
+  c.closePath(); c.fillStyle = fill; c.fill();
+}
+
+// Deterministic decoration so both panels match pixel for pixel.
+function decoRand(seed) {
+  var s = seed >>> 0;
+  return function () { s = (s * 1103515245 + 12345) >>> 0; return s / 4294967296; };
+}
+
+function drawBackdrop(c, world, p) {
+  var g = c.createLinearGradient(0, 0, 0, 460);
+  g.addColorStop(0, p.sky1); g.addColorStop(0.62, p.sky2); g.addColorStop(1, p.ground);
+  c.fillStyle = g; c.fillRect(0, 0, 560, 460);
+  var rand = decoRand(world.length * 977 + 13);
+  // stars / birds / sparkles in the sky
+  c.fillStyle = "rgba(255,255,255,0.85)";
+  for (var i = 0; i < 46; i++) {
+    var x = rand() * 560, y = rand() * 170, r = 1 + rand() * 2;
+    circle(c, x, y, r, "rgba(255,255,255," + (0.35 + rand() * 0.6) + ")");
+  }
+  // far skyline: hills, rooftops, dunes by world
+  c.fillStyle = p.far;
+  c.beginPath(); c.moveTo(0, 300);
+  for (var hx = 0; hx <= 560; hx += 56) {
+    c.lineTo(hx + 28, 236 + rand() * 46); c.lineTo(hx + 56, 300);
+  }
+  c.lineTo(560, 460); c.lineTo(0, 460); c.closePath(); c.fill();
+  // ground / water band
+  c.fillStyle = p.water; c.fillRect(0, 372, 560, 88);
+  c.fillStyle = "rgba(255,255,255,0.28)";
+  for (var w = 0; w < 26; w++) {
+    var wx = rand() * 540, wy = 382 + rand() * 66;
+    c.fillRect(wx, wy, 14 + rand() * 26, 3);
+  }
+  // mid-ground silhouettes: houses, stalls, pines, palms
+  for (var b = 0; b < 6; b++) {
+    var bx = 18 + b * 92 + rand() * 18, bh = 64 + rand() * 54;
+    c.fillStyle = p.ink;
+    if (world === "cabin") {
+      tri(c, bx, 372, bx + 26, 372 - bh - 44, bx + 52, 372, p.ink);
+      c.fillRect(bx + 22, 356, 8, 16);
+    } else if (world === "oasis") {
+      c.fillRect(bx + 23, 372 - bh, 7, bh);
+      for (var f = 0; f < 5; f++) {
+        var a = -0.4 - f * 0.55;
+        c.strokeStyle = p.ink; c.lineWidth = 6; c.beginPath();
+        c.moveTo(bx + 26, 372 - bh);
+        c.quadraticCurveTo(bx + 26 + Math.cos(a) * 34, 372 - bh + Math.sin(a) * 30 - 12,
+                           bx + 26 + Math.cos(a) * 52, 372 - bh + Math.sin(a) * 30 + 16);
+        c.stroke();
+      }
+    } else {
+      c.fillRect(bx, 372 - bh, 64, bh);
+      tri(c, bx - 6, 372 - bh, bx + 32, 372 - bh - 30, bx + 70, 372 - bh, p.accent2);
+      c.fillStyle = p.accent;
+      for (var wn = 0; wn < 4; wn++) {
+        if (rand() > 0.35) c.fillRect(bx + 8 + (wn % 2) * 30, 372 - bh + 14 + Math.floor(wn / 2) * 30, 14, 16);
+      }
+    }
+  }
+  // string lights across the scene, identical in both panels
+  for (var row = 0; row < 2; row++) {
+    var baseY = 128 + row * 74;
+    c.strokeStyle = "rgba(20,16,40,0.8)"; c.lineWidth = 3;
+    c.beginPath(); c.moveTo(-10, baseY - 26);
+    c.quadraticCurveTo(280, baseY + 44, 570, baseY - 26); c.stroke();
+    for (var li = 0; li <= 12; li++) {
+      var t = li / 12;
+      var lx = -10 + t * 580;
+      var ly = (1 - t) * (1 - t) * (baseY - 26) + 2 * (1 - t) * t * (baseY + 44) + t * t * (baseY - 26);
+      circle(c, lx, ly + 10, 7, li % 3 === 0 ? p.accent2 : (li % 3 === 1 ? p.accent : "#ffffff"));
+      circle(c, lx, ly + 10, 13, "rgba(255,240,200,0.18)");
+    }
+  }
+  // foreground stalls / docks / fences along the bottom edge
+  for (var s2 = 0; s2 < 4; s2++) {
+    var sx2 = 6 + s2 * 142;
+    c.fillStyle = p.ink; c.fillRect(sx2, 424, 118, 36);
+    for (var stripe = 0; stripe < 6; stripe++) {
+      c.fillStyle = stripe % 2 ? p.accent : p.accent2;
+      c.fillRect(sx2 + stripe * 20, 404, 20, 22);
+    }
+    c.fillStyle = "rgba(255,255,255,0.85)";
+    for (var gd = 0; gd < 5; gd++) circle(c, sx2 + 16 + gd * 24, 442, 6, gd % 2 ? p.accent : "#ffffff");
+  }
+  // foreground detail dots: stones, flowers, shells, snow
+  for (var d = 0; d < 60; d++) {
+    circle(c, rand() * 560, 378 + rand() * 76, 2 + rand() * 3,
+           d % 3 ? "rgba(255,255,255,0.5)" : p.accent);
+  }
+}
+
+function drawObject(c, name, x, y, kind, p) {
+  var alt = kind !== null;
+  var main = alt && kind === "recolour" ? p.accent2 : p.accent;
+  var other = alt && kind === "recolour" ? p.accent : p.accent2;
+  c.save();
+  c.translate(x, y);
+  if (alt && kind === "move") c.translate(34, -22);
+  if (alt && kind === "flip") c.scale(-1, 1);
+  if (alt && kind === "grow") c.scale(1.5, 1.5);
+  c.lineWidth = 4; c.strokeStyle = p.ink; c.fillStyle = main;
+  switch (name) {
+    case "sun": case "moon":
+      circle(c, 0, 0, 30, main); circle(c, 0, 0, 38, null);
+      c.strokeStyle = main; c.lineWidth = 5;
+      for (var i = 0; i < 8; i++) {
+        var a = i * Math.PI / 4;
+        c.beginPath(); c.moveTo(Math.cos(a) * 40, Math.sin(a) * 40);
+        c.lineTo(Math.cos(a) * 52, Math.sin(a) * 52); c.stroke();
+      }
+      break;
+    case "flag": case "banner":
+      c.fillStyle = p.ink; c.fillRect(-3, -34, 6, 72);
+      tri(c, 3, -34, 46, -20, 3, -4, main);
+      circle(c, 16, -19, 6, other);
+      break;
+    case "gull": case "bird": case "owl":
+      c.strokeStyle = "#ffffff"; c.lineWidth = 6; c.beginPath();
+      c.moveTo(-30, 4); c.quadraticCurveTo(-14, -16, 0, 2);
+      c.quadraticCurveTo(14, -16, 30, 4); c.stroke();
+      circle(c, 0, 4, 7, main);
+      break;
+    case "sail": case "tent": case "roof":
+      tri(c, 0, -52, 44, 34, -44, 34, main);
+      tri(c, 0, -52, 20, 34, 0, 34, other);
+      c.fillStyle = p.ink; c.fillRect(-48, 34, 96, 10);
+      break;
+    case "lantern": case "lamp":
+      c.fillStyle = p.ink; c.fillRect(-3, -46, 6, 30);
+      rr(c, -17, -16, 34, 44, 9); c.fillStyle = main; c.fill(); c.stroke();
+      circle(c, 0, 6, 9, "#fff7d6");
+      break;
+    case "crate": case "jar": case "melon": case "wheel":
+      rr(c, -28, -24, 56, 48, 8); c.fillStyle = main; c.fill(); c.stroke();
+      c.strokeStyle = p.ink; c.beginPath();
+      c.moveTo(-28, 0); c.lineTo(28, 0); c.moveTo(0, -24); c.lineTo(0, 24); c.stroke();
+      break;
+    case "rope": case "rug":
+      c.strokeStyle = main; c.lineWidth = 8; c.beginPath();
+      c.arc(0, 0, 26, 0, Math.PI * 2); c.stroke();
+      c.strokeStyle = other; c.beginPath(); c.arc(0, 0, 14, 0, Math.PI * 2); c.stroke();
+      break;
+    case "window": case "door": case "sign":
+      rr(c, -24, -34, 48, 68, 6); c.fillStyle = main; c.fill(); c.stroke();
+      c.fillStyle = "#fff7d6"; c.fillRect(-15, -24, 30, 26);
+      circle(c, 13, 14, 5, p.ink);
+      break;
+    case "buoy": case "stool": case "well": case "sled":
+      tri(c, -30, 26, 0, -34, 30, 26, main);
+      c.fillStyle = other; c.fillRect(-30, 8, 60, 10);
+      circle(c, 0, -40, 8, other);
+      break;
+    case "cloud": case "smoke":
+      circle(c, -24, 6, 20, "#ffffff"); circle(c, 2, -6, 27, "#ffffff");
+      circle(c, 28, 8, 19, "#ffffff");
+      c.fillStyle = "#ffffff"; c.fillRect(-40, 2, 84, 18);
+      break;
+    case "mast": case "pine": case "palm": case "cactus":
+      c.fillStyle = p.ink; c.fillRect(-4, -6, 8, 52);
+      tri(c, -34, 2, 0, -58, 34, 2, main);
+      tri(c, -26, -26, 0, -76, 26, -26, other);
+      break;
+    case "cat": case "deer": case "camel": case "fox": case "snowman":
+      c.fillStyle = main;
+      c.beginPath(); c.ellipse(0, 10, 34, 20, 0, 0, Math.PI * 2); c.fill();
+      circle(c, 34, -12, 15, main);
+      tri(c, 24, -22, 30, -40, 38, -24, main);
+      tri(c, 38, -24, 48, -38, 50, -20, main);
+      c.fillRect(-26, 24, 8, 24); c.fillRect(16, 24, 8, 24);
+      circle(c, 39, -14, 3, p.ink);
+      tri(c, -32, 4, -56, -14, -30, 18, other);
+      break;
+    case "awning": case "umbrella":
+      c.beginPath(); c.arc(0, 6, 48, Math.PI, 0); c.closePath();
+      c.fillStyle = main; c.fill();
+      c.beginPath(); c.arc(0, 6, 48, Math.PI, Math.PI * 1.5); c.lineTo(0, 6);
+      c.closePath(); c.fillStyle = other; c.fill();
+      c.strokeStyle = p.ink; c.lineWidth = 5; c.beginPath();
+      c.moveTo(0, 6); c.lineTo(0, 48); c.stroke();
+      break;
+    case "kite": case "star": case "axe":
+      tri(c, 0, -42, 30, 0, 0, 42, main);
+      tri(c, 0, -42, -30, 0, 0, 42, other);
+      c.strokeStyle = "#ffffff"; c.lineWidth = 3; c.beginPath();
+      c.moveTo(0, 42); c.quadraticCurveTo(14, 62, -6, 78); c.stroke();
+      break;
+    default:
+      circle(c, 0, 0, 26, main); circle(c, 0, 0, 13, other);
+  }
+  c.restore();
+}
+
+function renderPanel(world, variant) {
+  var off = document.createElement("canvas");
+  off.width = 560; off.height = 460;
+  var c = off.getContext("2d");
+  var p = PALETTES[world];
+  drawBackdrop(c, world, p);
+  var muts = SECOND.MUTATIONS[world];
+  for (var i = 0; i < muts.length; i++) {
+    var m = muts[i], kind = variant[m[0]] || null;
+    if (kind === "vanish") continue;
+    if (m[1] === "appear" && !kind) continue;
+    drawObject(c, m[0], m[2], m[3], kind, p);
+  }
+  return off;
+}
+
+function startLevel(n, stagedFound) {
+  level = n;
+  game = SECOND.dealLevel(n);
+  var variant = {};
+  game.diffs.forEach(function (d) { variant[d.object] = d.kind; });
+  leftCanvas = renderPanel(game.spec.world, {});
+  rightCanvas = renderPanel(game.spec.world, variant);
+  if (stagedFound) {
+    // Stage found markers spread across the frame, never in one clump,
+    // so the found count stays readable against the counter.
+    var picked = [];
+    while (picked.length < Math.min(stagedFound, game.diffs.length)) {
+      var best = null, bestScore = -1;
+      game.diffs.forEach(function (d) {
+        if (picked.indexOf(d) >= 0) return;
+        var minDist = 1e9;
+        picked.forEach(function (p) {
+          var dx = d.x - p.x, dy = d.y - p.y;
+          minDist = Math.min(minDist, dx * dx + dy * dy);
+        });
+        if (!picked.length) minDist = d.x + d.y;
+        if (minDist > bestScore) { bestScore = minDist; best = d; }
+      });
+      picked.push(best);
+    }
+    picked.forEach(function (d) { d.found = true; game.found += 1; });
+    game.combo = stagedFound; game.bestCombo = stagedFound;
+    game.score = stagedFound * 125;
+  }
+}
+
+function panelPoint(side, d) {
+  var x = d.x;
+  if (side === "right" && game.spec.mirror) x = 560 - x;
+  var px = (side === "left" ? LEFT_X : RIGHT_X) + x * SX;
+  return { x: px, y: PANEL_Y + d.y * SY };
+}
+
+function drawMarker(x, y, color, radius) {
+  // Thick enough to survive a 250px thumbnail: about 3px of accent there.
+  ctx.beginPath(); ctx.arc(x, y, radius, 0, Math.PI * 2);
+  ctx.strokeStyle = "rgba(10,20,30,0.9)"; ctx.lineWidth = 15; ctx.stroke();
+  ctx.beginPath(); ctx.arc(x, y, radius, 0, Math.PI * 2);
+  ctx.strokeStyle = color; ctx.lineWidth = 9; ctx.stroke();
+  ctx.beginPath(); ctx.arc(x, y, radius - 13, 0, Math.PI * 2);
+  ctx.strokeStyle = "rgba(255,255,255,0.95)"; ctx.lineWidth = 3; ctx.stroke();
+}
+
+function draw() {
+  ctx.fillStyle = "#10131f"; ctx.fillRect(0, 0, 1280, 720);
+  // Top bar: name, the one big counter, score and hearts.
+  ctx.fillStyle = "#171c2e"; ctx.fillRect(0, 0, 1280, 84);
+  ctx.textBaseline = "middle";
+  ctx.fillStyle = "#ffffff"; ctx.font = "900 40px Arial, sans-serif";
+  ctx.textAlign = "left"; ctx.fillText("BLINK", 28, 36);
+  ctx.font = "700 17px Arial, sans-serif"; ctx.fillStyle = "#9fb4d8";
+  ctx.fillText("one picture is lying", 30, 66);
+  var left = SECOND.remaining(game);
+  rr(ctx, 512, 10, 256, 64, 32);
+  ctx.fillStyle = left === 0 ? "#06d6a0" : "#ffd166"; ctx.fill();
+  ctx.fillStyle = "#141824"; ctx.font = "900 42px Arial, sans-serif";
+  ctx.textAlign = "center";
+  ctx.fillText(left === 0 ? "ALL FOUND" : left + " LEFT", 640, 44);
+  ctx.textAlign = "right"; ctx.fillStyle = "#ffffff";
+  ctx.font = "900 30px Arial, sans-serif";
+  ctx.fillText(game.score + "", 1252, 32);
+  ctx.font = "700 17px Arial, sans-serif"; ctx.fillStyle = "#9fb4d8";
+  var hearts = "";
+  for (var h = 0; h < 3; h++) hearts += h < game.hearts ? "\u2665 " : "\u2661 ";
+  ctx.fillText(hearts + " " + Math.ceil(game.timeLeft) + "s", 1252, 64);
+  // Timer bar under the top bar.
+  ctx.fillStyle = "#232a44"; ctx.fillRect(0, 84, 1280, 8);
+  ctx.fillStyle = game.timeLeft < 20 ? "#ef476f" : "#06d6a0";
+  ctx.fillRect(0, 84, 1280 * Math.max(0, game.timeLeft / game.spec.seconds), 8);
+
+  // The pair fills the frame. Nothing covers either picture.
+  ctx.save();
+  rr(ctx, LEFT_X, PANEL_Y, PANEL_W, PANEL_H, 18); ctx.clip();
+  ctx.drawImage(leftCanvas, LEFT_X, PANEL_Y, PANEL_W, PANEL_H);
+  ctx.restore();
+  ctx.save();
+  rr(ctx, RIGHT_X, PANEL_Y, PANEL_W, PANEL_H, 18); ctx.clip();
+  if (game.spec.mirror) {
+    ctx.translate(RIGHT_X + PANEL_W, PANEL_Y); ctx.scale(-1, 1);
+    ctx.drawImage(rightCanvas, 0, 0, PANEL_W, PANEL_H);
+  } else {
+    ctx.drawImage(rightCanvas, RIGHT_X, PANEL_Y, PANEL_W, PANEL_H);
+  }
+  ctx.restore();
+  ctx.strokeStyle = "rgba(255,255,255,0.35)"; ctx.lineWidth = 3;
+  rr(ctx, LEFT_X, PANEL_Y, PANEL_W, PANEL_H, 18); ctx.stroke();
+  rr(ctx, RIGHT_X, PANEL_Y, PANEL_W, PANEL_H, 18); ctx.stroke();
+  ctx.font = "900 20px Arial, sans-serif"; ctx.textAlign = "left";
+  ctx.fillStyle = "rgba(10,16,28,0.72)";
+  rr(ctx, LEFT_X + 14, PANEL_Y + 12, 44, 34, 10); ctx.fill();
+  rr(ctx, RIGHT_X + 14, PANEL_Y + 12, 44, 34, 10); ctx.fill();
+  ctx.fillStyle = "#ffffff";
+  ctx.fillText("A", LEFT_X + 28, PANEL_Y + 30);
+  ctx.fillText("B", RIGHT_X + 28, PANEL_Y + 30);
+
+  // Thin paired markers on every difference found, both panels.
+  game.diffs.forEach(function (d) {
+    if (!d.found) return;
+    var a = panelPoint("left", d), b = panelPoint("right", d);
+    drawMarker(a.x, a.y, "#b6ff00", 42);
+    drawMarker(b.x, b.y, "#b6ff00", 42);
+  });
+  // Hint diamond.
+  if (game.hintId >= 0 && performance.now() < game.hintUntil) {
+    var hd = game.diffs[game.hintId];
+    ["left", "right"].forEach(function (side) {
+      var pt = panelPoint(side, hd);
+      ctx.save(); ctx.translate(pt.x, pt.y); ctx.rotate(Math.PI / 4);
+      ctx.strokeStyle = "#ffd166"; ctx.lineWidth = 4;
+      ctx.setLineDash([8, 6]); ctx.strokeRect(-44, -44, 88, 88);
+      ctx.restore();
+    });
+  }
+  // Miss flash.
+  if (flash && performance.now() - flash.at < 450) {
+    drawMarker(flash.x, flash.y, "#ef476f", 30);
+  }
+  // Keyboard reticle.
+  if (reticle.visible) {
+    var rp = panelPoint(reticle.side, reticle);
+    drawMarker(rp.x, rp.y, "#ffffff", 26);
+  }
+  // Blink lens: only while the pointer is over a panel, never in shots.
+  if (mouse.x > 0 && game.state === "playing" && !window.__SHOT__) {
+    var side = mouse.x < 640 ? "left" : "right";
+    var other = side === "left" ? rightCanvas : leftCanvas;
+    var baseX = side === "left" ? LEFT_X : RIGHT_X;
+    ctx.save();
+    ctx.beginPath(); ctx.arc(mouse.x, mouse.y, 72, 0, Math.PI * 2); ctx.clip();
+    ctx.drawImage(other, baseX, PANEL_Y, PANEL_W, PANEL_H);
+    ctx.restore();
+    ctx.beginPath(); ctx.arc(mouse.x, mouse.y, 72, 0, Math.PI * 2);
+    ctx.strokeStyle = "#ffd166"; ctx.lineWidth = 5; ctx.stroke();
+    ctx.fillStyle = "#ffd166"; ctx.font = "900 15px Arial, sans-serif";
+    ctx.textAlign = "center";
+    ctx.fillText(side === "left" ? "B" : "A", mouse.x, mouse.y - 84);
+  }
+
+  // Bottom strip: level, combo, controls, state banner.
+  ctx.fillStyle = "#171c2e"; ctx.fillRect(0, 604, 1280, 116);
+  ctx.textAlign = "left"; ctx.fillStyle = "#ffffff";
+  ctx.font = "900 30px Arial, sans-serif";
+  ctx.fillText("Level " + game.spec.level + " · " + game.spec.worldName +
+               (game.spec.mirror ? " · mirrored" : ""), 28, 640);
+  ctx.font = "700 19px Arial, sans-serif"; ctx.fillStyle = "#9fb4d8";
+  ctx.fillText("Click a difference in either picture. Lens shows the other picture. H hint (-8s) · R restart · arrows + Enter", 28, 680);
+  ctx.textAlign = "right";
+  if (game.state === "won") {
+    ctx.fillStyle = "#06d6a0"; ctx.font = "900 36px Arial, sans-serif";
+    ctx.fillText("LEVEL CLEAR " + "\u2605".repeat(SECOND.stars(game)), 1252, 640);
+    ctx.font = "700 19px Arial, sans-serif"; ctx.fillStyle = "#9fb4d8";
+    ctx.fillText(level >= 12 ? "Campaign complete. Click for level 1." : "Click for the next level.", 1252, 680);
+  } else if (game.state === "lost") {
+    ctx.fillStyle = "#ef476f"; ctx.font = "900 36px Arial, sans-serif";
+    ctx.fillText("OUT OF TIME", 1252, 640);
+    ctx.font = "700 19px Arial, sans-serif"; ctx.fillStyle = "#9fb4d8";
+    ctx.fillText("Click to retry this level.", 1252, 680);
+  } else {
+    ctx.fillStyle = game.combo >= 2 ? "#ffd166" : "#9fb4d8";
+    ctx.font = "900 34px Arial, sans-serif";
+    ctx.fillText(game.combo >= 2 ? "COMBO x" + game.combo : game.found + " / " + game.diffs.length + " found", 1252, 640);
+    ctx.font = "700 19px Arial, sans-serif"; ctx.fillStyle = "#9fb4d8";
+    ctx.fillText("Mistake: -1 heart, -5s", 1252, 680);
+  }
+}
+
+function toPanel(mx, my) {
+  var side = null, baseX = 0;
+  if (mx >= LEFT_X && mx <= LEFT_X + PANEL_W) { side = "left"; baseX = LEFT_X; }
+  if (mx >= RIGHT_X && mx <= RIGHT_X + PANEL_W) { side = "right"; baseX = RIGHT_X; }
+  if (!side || my < PANEL_Y || my > PANEL_Y + PANEL_H) return null;
+  return { side: side, x: (mx - baseX) / SX, y: (my - PANEL_Y) / SY };
+}
+
+function doClick(mx, my) {
+  if (game.state === "won") {
+    campaignStars += SECOND.stars(game);
+    startLevel(level >= 12 ? 1 : level + 1);
+    return;
+  }
+  if (game.state === "lost") { startLevel(level); return; }
+  var pt = toPanel(mx, my);
+  if (!pt) return;
+  var res = SECOND.click(game, pt.side, pt.x, pt.y);
+  if (res.result === "found") beep(660 + res.combo * 60, 0.16, "sine");
+  if (res.result === "miss") { flash = { x: mx, y: my, at: performance.now() }; beep(160, 0.22, "sawtooth"); }
+  if (game.state === "won") { beep(880, 0.3); setTimeout(function () { beep(1174, 0.4); }, 160); }
+}
+
+cv.addEventListener("mousemove", function (e) {
+  var r = cv.getBoundingClientRect();
+  mouse.x = (e.clientX - r.left) * 1280 / r.width;
+  mouse.y = (e.clientY - r.top) * 720 / r.height;
+});
+cv.addEventListener("mouseleave", function () { mouse.x = -999; });
+cv.addEventListener("click", function (e) {
+  var r = cv.getBoundingClientRect();
+  doClick((e.clientX - r.left) * 1280 / r.width, (e.clientY - r.top) * 720 / r.height);
+});
+window.addEventListener("keydown", function (e) {
+  var step = 26;
+  if (e.key === "h" || e.key === "H") {
+    if (SECOND.hint(game, performance.now())) beep(520, 0.14);
+  } else if (e.key === "r" || e.key === "R") {
+    startLevel(level);
+  } else if (e.key.indexOf("Arrow") === 0) {
+    reticle.visible = true;
+    if (e.key === "ArrowLeft") reticle.x = Math.max(0, reticle.x - step);
+    if (e.key === "ArrowRight") reticle.x = Math.min(560, reticle.x + step);
+    if (e.key === "ArrowUp") reticle.y = Math.max(0, reticle.y - step);
+    if (e.key === "ArrowDown") reticle.y = Math.min(460, reticle.y + step);
+    e.preventDefault();
+  } else if (e.key === "Tab") {
+    reticle.side = reticle.side === "left" ? "right" : "left";
+    reticle.visible = true; e.preventDefault();
+  } else if (e.key === "Enter") {
+    var pt = panelPoint(reticle.side, reticle);
+    doClick(pt.x, pt.y);
+  }
+});
+
+function frame(ts) {
+  var dt = Math.min(0.05, (ts - lastTs) / 1000 || 0);
+  lastTs = ts;
+  if (!window.__SHOT__) SECOND.tick(game, dt);
+  draw();
+  requestAnimationFrame(frame);
+}
+
+// Deterministic screenshot staging: real game state, real render.
+var params = new URLSearchParams(location.search);
+var shot = params.get("shot");
+if (shot) window.__SHOT__ = shot;
+if (shot === "cover") {
+  startLevel(6, 4);            // Night Market, 7 differences, 4 found, 3 left
+} else if (shot === "market") {
+  startLevel(1, 2);            // Harbor Dusk opening level, 2 found
+} else if (shot === "mirror") {
+  startLevel(11, 3);           // Pine Cabin mirror finale, 3 found
+} else if (shot === "oasis-win") {
+  startLevel(8, 0);
+  game.diffs.forEach(function (d) { d.found = true; });
+  game.found = game.diffs.length; game.state = "won";
+  game.combo = game.diffs.length; game.score = 1480; game.timeLeft = 41;
+} else {
+  startLevel(1);
+}
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
